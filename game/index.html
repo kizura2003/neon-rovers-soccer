@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Neon Rovers — Rooftop Cup Soccer</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1026;font-family:Verdana,Geneva,sans-serif;color:#fff;overflow:hidden}
+  #wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%}
+  canvas{border-radius:14px;box-shadow:0 18px 60px rgba(0,0,0,.65);background:#1d7a3a}
+  #bar{width:1120px;display:flex;justify-content:space-between;align-items:center;padding:8px 4px}
+  h1{font-size:22px;margin:0;letter-spacing:2px}
+  h1 span{color:#37e6ff}
+  #help{font-size:12.5px;color:#c9d4ff;text-align:right;line-height:1.5}
+  b{color:#ffe45e}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <h1>NEON <span>ROVERS</span> · ROOFTOP CUP</h1>
+    <div id="help"><b>WASD / arrows</b> move &nbsp; <b>Space</b> shoot / tackle &nbsp; <b>X</b> pass &nbsp; <b>Shift</b> sprint &nbsp; <b>P</b> pause &nbsp; <b>R</b> restart</div>
+  </div>
+  <canvas id="cv" width="1120" height="640"></canvas>
+</div>
+<script>
+"use strict";
+// Neon Rovers: a complete 7-a-side arcade soccer match on a floodlit rooftop.
+// You are the cyan team attacking right. Beat Sunset United before full time.
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const W = 1120, H = 640;
+const PITCH = { x: 70, y: 86, w: 980, h: 468 };
+const GOAL_H = 132, GOAL_D = 34;
+const MATCH_SECONDS = 150;           // real seconds for a full 90-minute match
+const keys = {};
+let last = 0, paused = false;
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// Formation slots as fractions of the pitch, attacking right for team 0.
+const FORMATION = [
+  { fx: 0.04, fy: 0.50, role: "GK" },
+  { fx: 0.20, fy: 0.22, role: "DF" }, { fx: 0.17, fy: 0.50, role: "DF" }, { fx: 0.20, fy: 0.78, role: "DF" },
+  { fx: 0.42, fy: 0.32, role: "MF" }, { fx: 0.42, fy: 0.68, role: "MF" },
+  { fx: 0.66, fy: 0.50, role: "FW" }
+];
+const NAMES = [["Vex","Milo","Kito","Sana","Rui","Paz","Leo"],
+               ["Dario","Nils","Omar","Teo","Ilya","Bruno","Cass"]];
+
+function makeTeam(side) {
+  return FORMATION.map((s, i) => {
+    const fx = side === 0 ? s.fx : 1 - s.fx;
+    return {
+      side, role: s.role, name: NAMES[side][i], num: i + 1,
+      homeX: PITCH.x + fx * PITCH.w, homeY: PITCH.y + s.fy * PITCH.h,
+      x: 0, y: 0, vx: 0, vy: 0, face: side === 0 ? 0 : Math.PI,
+      speed: s.role === "GK" ? 205 : rand(218, 248), kickCd: 0, runPhase: rand(0, 6)
+    };
+  });
+}
+
+const game = {
+  teams: [makeTeam(0), makeTeam(1)],
+  ball: { x: 0, y: 0, vx: 0, vy: 0, owner: null, spin: 0 },
+  score: [0, 0], clock: 0, state: "kickoff", stateT: 0,
+  message: "KICK OFF", sub: "Neon Rovers to play", shake: 0,
+  particles: [], trail: [], scorer: ""
+};
+const allPlayers = () => [...game.teams[0], ...game.teams[1]];
+
+function resetPositions(kickoffSide) {
+  for (const p of allPlayers()) { p.x = p.homeX; p.y = p.homeY; p.vx = p.vy = 0; }
+  const b = game.ball;
+  b.x = PITCH.x + PITCH.w / 2; b.y = PITCH.y + PITCH.h / 2; b.vx = b.vy = 0;
+  const fw = game.teams[kickoffSide][6];
+  fw.x = b.x - (kickoffSide === 0 ? 16 : -16); fw.y = b.y;
+  b.owner = fw;
+}
+function startMatch() {
+  game.score = [0, 0]; game.clock = 0; game.particles = [];
+  resetPositions(0);
+  game.state = "kickoff"; game.stateT = 0;
+  game.message = "KICK OFF"; game.sub = "First to shine under the floodlights wins";
+}
+function goalScored(side) {
+  game.score[side]++;
+  game.state = "goal"; game.stateT = 0; game.shake = 9;
+  const scorer = game.ball.lastTouch ? game.ball.lastTouch.name : "Own goal";
+  game.scorer = scorer;
+  game.message = side === 0 ? "GOAL! NEON ROVERS" : "GOAL — SUNSET UNITED";
+  game.sub = scorer + " scores · " + game.score[0] + " – " + game.score[1];
+  for (let i = 0; i < 130; i++) {
+    game.particles.push({
+      x: game.ball.x, y: game.ball.y, vx: rand(-260, 260), vy: rand(-330, -40),
+      life: rand(0.7, 1.7), hue: [187, 48, 322, 130][i % 4], size: rand(2, 5)
+    });
+  }
+  game.ball.owner = null;
+}
+function fullTime() {
+  game.state = "fulltime"; game.stateT = 0;
+  const [a, b] = game.score;
+  game.message = a > b ? "ROVERS WIN THE ROOFTOP CUP!" : a < b ? "SUNSET UNITED TAKE IT" : "HONOURS EVEN";
+  game.sub = "Full time · Neon Rovers " + a + " – " + b + " Sunset United · press R to play again";
+}
+
+// --- input ---------------------------------------------------------------
+addEventListener("keydown", e => {
+  keys[e.key.toLowerCase()] = true;
+  if ([" ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(e.key.toLowerCase())) e.preventDefault();
+  if (e.key.toLowerCase() === "p") paused = !paused;
+  if (e.key.toLowerCase() === "r") startMatch();
+  if (game.state === "fulltime" && e.key === "Enter") startMatch();
+});
+addEventListener("keyup", e => { keys[e.key.toLowerCase()] = false; });
+let mouse = { x: W / 2, y: H / 2, down: false };
+cv.addEventListener("mousemove", e => {
+  const r = cv.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) * W / r.width; mouse.y = (e.clientY - r.top) * H / r.height;
+});
+cv.addEventListener("mousedown", () => { mouse.down = true; });
+addEventListener("mouseup", () => { mouse.down = false; });
+
+function controlledPlayer() {
+  // The cyan outfielder nearest the ball is yours; a ring marks him.
+  let best = null, bd = 1e9;
+  for (const p of game.teams[0]) {
+    if (p.role === "GK") continue;
+    const d = dist(p, game.ball) - (game.ball.owner === p ? 60 : 0);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
+
+// --- ball actions ----------------------------------------------------------
+function kick(p, tx, ty, power, lift) {
+  const b = game.ball, dx = tx - b.x, dy = ty - b.y, d = Math.hypot(dx, dy) || 1;
+  b.vx = dx / d * power; b.vy = dy / d * power;
+  b.owner = null; b.lastTouch = p; b.freeT = 0.22; p.kickCd = 0.35;
+  if (lift) b.vy -= lift;
+}
+function shoot(p) {
+  const gy = PITCH.y + PITCH.h / 2 + rand(-GOAL_H / 2 + 14, GOAL_H / 2 - 14);
+  const gx = p.side === 0 ? PITCH.x + PITCH.w + GOAL_D : PITCH.x - GOAL_D;
+  const power = clamp(430 + dist(p, { x: gx, y: gy }) * 0.55, 460, 760);
+  kick(p, gx, gy, power, 0);
+}
+function passBall(p) {
+  const mates = game.teams[p.side].filter(m => m !== p && m.role !== "GK");
+  const dir = p.side === 0 ? 1 : -1;
+  mates.sort((a, b2) =>
+    (dist(p, a) - dir * (a.x - p.x) * 0.9) - (dist(p, b2) - dir * (b2.x - p.x) * 0.9));
+  const t = mates[0];
+  kick(p, t.x + t.vx * 0.25, t.y + t.vy * 0.25, clamp(dist(p, t) * 2.4, 300, 620), 0);
+  game.ball.intended = t;
+}
+
+// --- AI --------------------------------------------------------------------
+function aiThink(p, dt) {
+  const b = game.ball, dir = p.side === 0 ? 1 : -1;
+  let tx = p.homeX, ty = p.homeY, sp = p.speed * 0.72;
+  // Shift the whole block toward the ball so the shape breathes.
+  tx += (b.x - (PITCH.x + PITCH.w / 2)) * 0.34;
+  ty += (b.y - (PITCH.y + PITCH.h / 2)) * 0.22;
+
+  if (p.role === "GK") {
+    const gx = p.side === 0 ? PITCH.x + 26 : PITCH.x + PITCH.w - 26;
+    tx = gx; ty = clamp(b.y, PITCH.y + PITCH.h / 2 - GOAL_H / 2, PITCH.y + PITCH.h / 2 + GOAL_H / 2);
+    sp = p.speed;
+    if (b.owner === p) { kick(p, p.x + dir * 420, PITCH.y + rand(60, PITCH.h - 60), 640, 0); return; }
+    if (!b.owner && dist(p, b) < 120 && Math.sign(b.vx) === -dir) { tx = b.x; ty = b.y; }
+  } else if (b.owner === p) {
+    // Dribble toward goal, veering away from the nearest opponent.
+    const goalX = p.side === 0 ? PITCH.x + PITCH.w : PITCH.x;
+    tx = goalX; ty = PITCH.y + PITCH.h / 2 + Math.sin(game.clock * 2 + p.num) * 70;
+    sp = p.speed * 0.94;
+    let nearest = null, nd = 1e9;
+    for (const o of game.teams[1 - p.side]) { const d = dist(p, o); if (d < nd) { nd = d; nearest = o; } }
+    if (nearest && nd < 78) ty += (p.y < nearest.y ? -120 : 120);
+    const goalDist = Math.abs(goalX - p.x);
+    if (p.side === 1 && goalDist < 300 && Math.random() < dt * 2.2) { shoot(p); return; }
+    if (p.side === 1 && nearest && nd < 64 && Math.random() < dt * 1.6) { passBall(p); return; }
+    if (p.side === 0 && goalDist < 210 && Math.random() < dt * 1.4) { shoot(p); return; }
+  } else {
+    // Closest two chasers press; everyone else holds shape.
+    const mates = game.teams[p.side].filter(m => m.role !== "GK")
+      .sort((a, b2) => dist(a, b) - dist(b2, b));
+    const rank = mates.indexOf(p);
+    const weHaveIt = b.owner && b.owner.side === p.side;
+    if (!weHaveIt && rank < 2) { tx = b.x; ty = b.y; sp = p.speed; }
+    if (weHaveIt && p.role === "FW") { tx = p.homeX + dir * 150; ty = b.y; }
+  }
+  moveToward(p, tx, ty, sp, dt);
+}
+function moveToward(p, tx, ty, sp, dt) {
+  const dx = tx - p.x, dy = ty - p.y, d = Math.hypot(dx, dy);
+  if (d < 4) { p.vx *= 0.8; p.vy *= 0.8; return; }
+  const step = Math.min(d, sp * dt);
+  p.vx = dx / d * sp; p.vy = dy / d * sp;
+  p.x += dx / d * step; p.y += dy / d * step;
+  p.face = Math.atan2(dy, dx); p.runPhase += dt * sp * 0.055;
+}
+
+function humanControl(p, dt) {
+  let dx = 0, dy = 0;
+  if (keys["a"] || keys["arrowleft"]) dx -= 1;
+  if (keys["d"] || keys["arrowright"]) dx += 1;
+  if (keys["w"] || keys["arrowup"]) dy -= 1;
+  if (keys["s"] || keys["arrowdown"]) dy += 1;
+  const sprint = keys["shift"] ? 1.32 : 1;
+  if (dx || dy) {
+    const d = Math.hypot(dx, dy);
+    p.vx = dx / d * p.speed * sprint; p.vy = dy / d * p.speed * sprint;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.face = Math.atan2(dy, dx); p.runPhase += dt * 13 * sprint;
+  } else { p.vx *= 0.75; p.vy *= 0.75; }
+  const b = game.ball;
+  if (b.owner === p) {
+    if (keys[" "] || mouse.down) { shoot(p); keys[" "] = false; mouse.down = false; }
+    else if (keys["x"]) { passBall(p); keys["x"] = false; }
+  } else if ((keys[" "] || mouse.down) && p.kickCd <= 0) {
+    // Tackle: lunge; win the ball if you reach it, foul-free but committed.
+    p.x += Math.cos(p.face) * 26; p.y += Math.sin(p.face) * 26; p.kickCd = 0.55;
+    if (dist(p, b) < 34) { b.owner = p; b.lastTouch = p; }
+    keys[" "] = false; mouse.down = false;
+  }
+}
+
+// --- simulation ------------------------------------------------------------
+function update(dt) {
+  game.stateT += dt;
+  for (const pt of game.particles) {
+    pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 520 * dt; pt.life -= dt;
+  }
+  game.particles = game.particles.filter(pt => pt.life > 0);
+  game.shake = Math.max(0, game.shake - dt * 26);
+
+  if (game.state === "kickoff") {
+    if (game.stateT > 1.5) { game.state = "play"; game.stateT = 0; }
+    return;
+  }
+  if (game.state === "goal") {
+    if (game.stateT > 2.6) {
+      if (game.clock >= MATCH_SECONDS) { fullTime(); return; }
+      resetPositions(game.ball.x < W / 2 ? 0 : 1);
+      game.state = "kickoff"; game.stateT = 0;
+      game.message = "KICK OFF"; game.sub = "Neon Rovers " + game.score[0] + " – " + game.score[1] + " Sunset United";
+    }
+    return;
+  }
+  if (game.state !== "play" || paused) return;
+
+  game.clock += dt;
+  if (game.clock >= MATCH_SECONDS) { fullTime(); return; }
+  const me = controlledPlayer();
+  for (const p of allPlayers()) {
+    p.kickCd = Math.max(0, p.kickCd - dt);
+    if (p === me) humanControl(p, dt); else aiThink(p, dt);
+    p.x = clamp(p.x, PITCH.x - 6, PITCH.x + PITCH.w + 6);
+    p.y = clamp(p.y, PITCH.y - 6, PITCH.y + PITCH.h + 6);
+  }
+  // Gentle separation so players never stack into one sprite.
+  const ps = allPlayers();
+  for (let i = 0; i < ps.length; i++) for (let j = i + 1; j < ps.length; j++) {
+    const a = ps[i], c = ps[j], d = dist(a, c);
+    if (d > 0 && d < 24) {
+      const push = (24 - d) / 2, ux = (c.x - a.x) / d, uy = (c.y - a.y) / d;
+      a.x -= ux * push; a.y -= uy * push; c.x += ux * push; c.y += uy * push;
+    }
+  }
+
+  const b = game.ball;
+  b.freeT = Math.max(0, (b.freeT || 0) - dt);
+  if (b.owner) {
+    const o = b.owner;
+    b.x = o.x + Math.cos(o.face) * 17; b.y = o.y + Math.sin(o.face) * 17;
+    b.vx = o.vx; b.vy = o.vy; b.spin += dt * 9;
+    // Opponents steal on contact if the carrier dawdles into them.
+    for (const o2 of game.teams[1 - o.side]) {
+      if (o2.role !== "GK" && dist(o2, b) < 20 && o2.kickCd <= 0 && Math.random() < dt * 2.4) {
+        b.owner = o2; b.lastTouch = o2; o2.kickCd = 0.6; break;
+      }
+    }
+  } else {
+    b.x += b.vx * dt; b.y += b.vy * dt; b.spin += dt * Math.hypot(b.vx, b.vy) * 0.05;
+    const friction = Math.pow(0.32, dt);
+    b.vx *= friction; b.vy *= friction;
+    // Goals first, then walls: posts bounce, side walls keep play flowing.
+    const midY = PITCH.y + PITCH.h / 2;
+    if (b.x < PITCH.x - 8 && Math.abs(b.y - midY) < GOAL_H / 2) { goalScored(1); return; }
+    if (b.x > PITCH.x + PITCH.w + 8 && Math.abs(b.y - midY) < GOAL_H / 2) { goalScored(0); return; }
+    if (b.y < PITCH.y + 8) { b.y = PITCH.y + 8; b.vy = Math.abs(b.vy) * 0.72; }
+    if (b.y > PITCH.y + PITCH.h - 8) { b.y = PITCH.y + PITCH.h - 8; b.vy = -Math.abs(b.vy) * 0.72; }
+    if (b.x < PITCH.x + 8 && Math.abs(b.y - midY) >= GOAL_H / 2) { b.x = PITCH.x + 8; b.vx = Math.abs(b.vx) * 0.72; }
+    if (b.x > PITCH.x + PITCH.w - 8 && Math.abs(b.y - midY) >= GOAL_H / 2) { b.x = PITCH.x + PITCH.w - 8; b.vx = -Math.abs(b.vx) * 0.72; }
+    // Pickups and goalkeeper saves.
+    if (b.freeT <= 0) {
+      for (const p of ps) {
+        const reach = p.role === "GK" ? 30 : 21;
+        if (dist(p, b) < reach) {
+          const speed = Math.hypot(b.vx, b.vy);
+          if (p.role === "GK" && speed > 380 && Math.random() < 0.72) {
+            b.vx = -b.vx * 0.45 + rand(-90, 90); b.vy = rand(-240, 240);
+            b.lastTouch = p; b.freeT = 0.25; game.shake = Math.max(game.shake, 3);
+          } else if (speed < 520 || p === b.intended) {
+            b.owner = p; b.lastTouch = p; b.intended = null;
+          }
+          break;
+        }
+      }
+    }
+  }
+  game.trail.push({ x: b.x, y: b.y });
+  if (game.trail.length > 14) game.trail.shift();
+}
+
+// --- drawing ---------------------------------------------------------------
+function drawPitch() {
+  // Night sky, city skyline and a crowd strip above the rooftop pitch.
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#0b1026"); sky.addColorStop(0.35, "#16224d"); sky.addColorStop(1, "#0d2b1c");
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#ffffff";
+  for (let i = 0; i < 70; i++) {
+    const sx = (i * 173) % W, sy = (i * 61) % 70;
+    ctx.globalAlpha = 0.25 + ((i * 37) % 10) / 16; ctx.fillRect(sx, sy, 2, 2);
+  }
+  ctx.globalAlpha = 1;
+  for (let i = 0; i < 16; i++) {                       // skyline blocks
+    const bw = 46 + (i * 53) % 50, bh = 26 + (i * 71) % 44, bx = i * 72 - 10;
+    ctx.fillStyle = "#101a3d"; ctx.fillRect(bx, 78 - bh, bw, bh);
+    ctx.fillStyle = "#ffd76a";
+    for (let wy = 0; wy < 3; wy++) for (let wx = 0; wx < 3; wx++)
+      if ((i + wx + wy) % 3) ctx.fillRect(bx + 6 + wx * 13, 78 - bh + 6 + wy * 12, 5, 6);
+  }
+  // Ad boards.
+  const boards = ["ROOFTOP CUP", "NEON ROVERS", "make.fun", "SUNSET UNITED", "FLOODLIT FINAL"];
+  boards.forEach((t, i) => {
+    ctx.fillStyle = ["#123a8f", "#0e7d99", "#5b2a9d", "#9d3a12", "#14663c"][i];
+    ctx.fillRect(PITCH.x + i * (PITCH.w / 5), PITCH.y - 26, PITCH.w / 5 - 4, 22);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 12px Verdana"; ctx.textAlign = "center";
+    ctx.fillText(t, PITCH.x + i * (PITCH.w / 5) + PITCH.w / 10, PITCH.y - 11);
+  });
+  // Striped turf.
+  for (let i = 0; i < 12; i++) {
+    ctx.fillStyle = i % 2 ? "#1e8a44" : "#23a04e";
+    ctx.fillRect(PITCH.x + i * PITCH.w / 12, PITCH.y, PITCH.w / 12 + 1, PITCH.h);
+  }
+  ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.lineWidth = 3;
+  ctx.strokeRect(PITCH.x, PITCH.y, PITCH.w, PITCH.h);
+  ctx.beginPath();
+  ctx.moveTo(W / 2, PITCH.y); ctx.lineTo(W / 2, PITCH.y + PITCH.h);
+  ctx.stroke();
+  ctx.beginPath(); ctx.arc(W / 2, PITCH.y + PITCH.h / 2, 74, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(W / 2, PITCH.y + PITCH.h / 2, 4, 0, Math.PI * 2); ctx.fill();
+  for (const s of [0, 1]) {                            // boxes and spots
+    const bx = s === 0 ? PITCH.x : PITCH.x + PITCH.w - 128;
+    ctx.strokeRect(bx, PITCH.y + PITCH.h / 2 - 118, 128, 236);
+    ctx.strokeRect(s === 0 ? PITCH.x : PITCH.x + PITCH.w - 52, PITCH.y + PITCH.h / 2 - 62, 52, 124);
+    ctx.beginPath();
+    ctx.arc(s === 0 ? PITCH.x + 92 : PITCH.x + PITCH.w - 92, PITCH.y + PITCH.h / 2, 4, 0, Math.PI * 2);
+    ctx.fill();
+    // Goal frame + net.
+    const gx = s === 0 ? PITCH.x - GOAL_D : PITCH.x + PITCH.w;
+    ctx.fillStyle = "rgba(255,255,255,.16)";
+    ctx.fillRect(gx, PITCH.y + PITCH.h / 2 - GOAL_H / 2, GOAL_D, GOAL_H);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 4;
+    ctx.strokeRect(gx, PITCH.y + PITCH.h / 2 - GOAL_H / 2, GOAL_D, GOAL_H);
+    ctx.strokeStyle = "rgba(255,255,255,.35)"; ctx.lineWidth = 1;
+    for (let n = 1; n < 5; n++) {
+      ctx.beginPath();
+      ctx.moveTo(gx + n * GOAL_D / 5, PITCH.y + PITCH.h / 2 - GOAL_H / 2);
+      ctx.lineTo(gx + n * GOAL_D / 5, PITCH.y + PITCH.h / 2 + GOAL_H / 2); ctx.stroke();
+    }
+  }
+  // Corner flags.
+  for (const [fx, fy] of [[PITCH.x, PITCH.y], [PITCH.x + PITCH.w, PITCH.y],
+                          [PITCH.x, PITCH.y + PITCH.h], [PITCH.x + PITCH.w, PITCH.y + PITCH.h]]) {
+    ctx.strokeStyle = "#ffe45e"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx, fy - 18); ctx.stroke();
+    ctx.fillStyle = "#ff4d6d";
+    ctx.beginPath(); ctx.moveTo(fx, fy - 18); ctx.lineTo(fx + 13, fy - 13); ctx.lineTo(fx, fy - 8); ctx.fill();
+  }
+}
+function drawPlayer(p, isMe) {
+  const kit = p.side === 0 ? "#19c8e8" : "#ff7a29";
+  const trim = p.side === 0 ? "#0b3d91" : "#5c1408";
+  ctx.fillStyle = "rgba(0,0,0,.30)";                   // shadow
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + 15, 14, 5, 0, 0, Math.PI * 2); ctx.fill();
+  if (isMe) {
+    ctx.strokeStyle = "#ffe45e"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y + 15, 19, 7, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = "#ffe45e";
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y - 34); ctx.lineTo(p.x - 7, p.y - 45); ctx.lineTo(p.x + 7, p.y - 45);
+    ctx.fill();
+  }
+  const swing = Math.sin(p.runPhase) * 7;              // legs
+  ctx.strokeStyle = trim; ctx.lineWidth = 5; ctx.lineCap = "round";
+  ctx.beginPath();
+  ctx.moveTo(p.x - 4, p.y + 6); ctx.lineTo(p.x - 4 + swing, p.y + 16);
+  ctx.moveTo(p.x + 4, p.y + 6); ctx.lineTo(p.x + 4 - swing, p.y + 16);
+  ctx.stroke();
+  ctx.fillStyle = kit;                                 // shirt
+  ctx.beginPath(); ctx.ellipse(p.x, p.y, 12, 13, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,.85)";
+  ctx.fillRect(p.x - 12, p.y - 3, 24, 4);
+  ctx.strokeStyle = kit; ctx.lineWidth = 5;            // arms
+  ctx.beginPath();
+  ctx.moveTo(p.x - 10, p.y - 4); ctx.lineTo(p.x - 15, p.y + 5 - swing * 0.6);
+  ctx.moveTo(p.x + 10, p.y - 4); ctx.lineTo(p.x + 15, p.y + 5 + swing * 0.6);
+  ctx.stroke();
+  ctx.fillStyle = "#f2c49b";                           // head
+  ctx.beginPath(); ctx.arc(p.x, p.y - 16, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = p.side === 0 ? "#123" : "#3a1c07";   // hair cap
+  ctx.beginPath(); ctx.arc(p.x, p.y - 18, 8, Math.PI, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff"; ctx.font = "bold 10px Verdana"; ctx.textAlign = "center";
+  ctx.fillText(String(p.num), p.x, p.y + 4);
+  if (game.ball.owner === p) {
+    ctx.font = "10px Verdana"; ctx.fillStyle = "rgba(255,255,255,.95)";
+    ctx.fillText(p.name, p.x, p.y - 30);
+  }
+}
+function drawBall() {
+  const b = game.ball;
+  game.trail.forEach((t, i) => {
+    ctx.fillStyle = "rgba(255,255,255," + (i / game.trail.length * 0.20) + ")";
+    ctx.beginPath(); ctx.arc(t.x, t.y, 4 + i * 0.3, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.fillStyle = "rgba(0,0,0,.3)";
+  ctx.beginPath(); ctx.ellipse(b.x, b.y + 8, 9, 3.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#fff";
+  ctx.beginPath(); ctx.arc(b.x, b.y, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = "#16224d";
+  for (let i = 0; i < 5; i++) {
+    const a = b.spin + i * Math.PI * 2 / 5;
+    ctx.beginPath(); ctx.arc(b.x + Math.cos(a) * 5, b.y + Math.sin(a) * 5, 2.4, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.beginPath(); ctx.arc(b.x, b.y, 2.8, 0, Math.PI * 2); ctx.fill();
+}
+function drawHud() {
+  const mins = Math.min(90, Math.floor(game.clock / MATCH_SECONDS * 90));
+  const secs = Math.floor((game.clock / MATCH_SECONDS * 90 - mins) * 60);
+  ctx.fillStyle = "rgba(5,10,32,.88)";
+  ctx.beginPath(); ctx.roundRect(W / 2 - 252, 12, 504, 46, 12); ctx.fill();
+  ctx.strokeStyle = "#37e6ff"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.textAlign = "center"; ctx.fillStyle = "#37e6ff";
+  ctx.font = "bold 17px Verdana";
+  ctx.fillText("NEON ROVERS", W / 2 - 158, 41);
+  ctx.fillStyle = "#ff9a4d";
+  ctx.fillText("SUNSET UTD", W / 2 + 158, 41);
+  ctx.fillStyle = "#fff"; ctx.font = "bold 26px Verdana";
+  ctx.fillText(game.score[0] + " – " + game.score[1], W / 2, 43);
+  ctx.fillStyle = "#ffe45e"; ctx.font = "bold 20px Verdana"; ctx.textAlign = "left";
+  ctx.fillText("⏱ " + String(mins).padStart(2, "0") + ":" + String(secs).padStart(2, "0") + "'", 84, 44);
+  ctx.textAlign = "right"; ctx.fillStyle = "#c9d4ff"; ctx.font = "13px Verdana";
+  ctx.fillText("ROOFTOP CUP FINAL", W - 84, 44); ctx.textAlign = "center";
+  // Match progress bar under the pitch.
+  ctx.fillStyle = "rgba(255,255,255,.18)";
+  ctx.fillRect(PITCH.x, PITCH.y + PITCH.h + 14, PITCH.w, 7);
+  ctx.fillStyle = "#37e6ff";
+  ctx.fillRect(PITCH.x, PITCH.y + PITCH.h + 14, PITCH.w * clamp(game.clock / MATCH_SECONDS, 0, 1), 7);
+  ctx.fillStyle = "#c9d4ff"; ctx.font = "12px Verdana"; ctx.textAlign = "left";
+  ctx.fillText("You attack right · ring = your player", PITCH.x, PITCH.y + PITCH.h + 42);
+  ctx.textAlign = "right";
+  ctx.fillText(paused ? "PAUSED — press P" : "Space shoot/tackle · X pass · Shift sprint",
+               PITCH.x + PITCH.w, PITCH.y + PITCH.h + 42);
+}
+function drawBanner() {
+  if (game.state === "play") return;
+  const a = clamp(game.stateT * 3, 0, 1);
+  ctx.fillStyle = "rgba(5,10,32," + (0.55 * a) + ")";
+  ctx.fillRect(0, H / 2 - 92, W, 184);
+  ctx.globalAlpha = a; ctx.textAlign = "center";
+  ctx.fillStyle = "#ffe45e"; ctx.font = "bold 46px Verdana";
+  ctx.fillText(game.message, W / 2, H / 2 - 8);
+  ctx.fillStyle = "#fff"; ctx.font = "19px Verdana";
+  ctx.fillText(game.sub, W / 2, H / 2 + 34);
+  ctx.globalAlpha = 1;
+}
+function draw() {
+  ctx.save();
+  if (game.shake > 0) ctx.translate(rand(-game.shake, game.shake), rand(-game.shake, game.shake));
+  drawPitch();
+  const me = controlledPlayer();
+  const sorted = allPlayers().slice().sort((a, b) => a.y - b.y);
+  for (const p of sorted) drawPlayer(p, p === me && game.state === "play");
+  drawBall();
+  if (game.state === "play" && game.ball.owner && game.ball.owner.side === 0) {
+    // A soft arrow nudges the carrier toward the Sunset goal.
+    const o = game.ball.owner, ax = o.x + 46, ay = o.y - 26;
+    ctx.strokeStyle = "rgba(255,228,94,.85)"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(o.x + 18, ay); ctx.lineTo(ax, ay);
+    ctx.lineTo(ax - 9, ay - 6); ctx.moveTo(ax, ay); ctx.lineTo(ax - 9, ay + 6); ctx.stroke();
+  }
+  for (const pt of game.particles) {
+    ctx.fillStyle = "hsl(" + pt.hue + ",95%,65%)";
+    ctx.fillRect(pt.x, pt.y, pt.size, pt.size * 1.6);
+  }
+  ctx.restore();
+  drawHud();
+  drawBanner();
+}
+
+// Screenshot / demo staging: ?shot=attack|goal|fulltime freezes a real scene.
+function stageShot(kind) {
+  startMatch();
+  game.state = "play"; game.clock = MATCH_SECONDS * 0.46; game.score = [1, 1];
+  const spots = [[0.10,0.5],[0.30,0.24],[0.27,0.52],[0.30,0.80],[0.52,0.34],[0.50,0.68],[0.72,0.46],
+                 [0.90,0.5],[0.74,0.26],[0.76,0.55],[0.74,0.82],[0.58,0.40],[0.60,0.72],[0.40,0.50]];
+  allPlayers().forEach((p, i) => {
+    p.x = PITCH.x + spots[i][0] * PITCH.w; p.y = PITCH.y + spots[i][1] * PITCH.h;
+    p.face = p.side === 0 ? 0.2 : Math.PI - 0.2; p.runPhase = i * 1.3;
+  });
+  const fw = game.teams[0][6];
+  game.ball.owner = fw; game.ball.x = fw.x + 17; game.ball.y = fw.y + 3;
+  game.trail = [];
+  if (kind === "goal") {
+    game.score = [2, 1]; game.clock = MATCH_SECONDS * 0.78;
+    game.ball.owner = null; game.ball.lastTouch = fw;
+    game.ball.x = PITCH.x + PITCH.w + 14; game.ball.y = PITCH.y + PITCH.h / 2 - 18;
+    goalScored(0); game.score = [2, 1]; game.stateT = 0.6;
+    game.message = "GOAL! NEON ROVERS"; game.sub = "Leo scores · 2 – 1";
+  }
+  if (kind === "fulltime") {
+    game.score = [3, 1]; game.clock = MATCH_SECONDS; fullTime(); game.stateT = 0.6;
+  }
+  if (kind === "kickoff") {
+    game.score = [0, 0]; game.clock = 0; resetPositions(0);
+    game.state = "kickoff"; game.stateT = 0.6;
+    game.message = "KICK OFF"; game.sub = "Neon Rovers vs Sunset United · Rooftop Cup final";
+  }
+}
+const shot = new URLSearchParams(location.search).get("shot");
+if (shot) { stageShot(shot); draw(); }
+else {
+  startMatch();
+  const frame = t => {
+    const dt = Math.min(0.033, (t - last) / 1000 || 0.016);
+    last = t; update(dt); draw();
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>
